@@ -14,6 +14,16 @@ export type Product = {
   available_kg: number;
 };
 
+export type Supplier = {
+  id: string;
+  dealer_id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  notes: string | null;
+  active: boolean;
+};
+
 export type Customer = {
   id: string;
   name: string;
@@ -46,12 +56,15 @@ export type Order = {
 export type Supply = {
   id: string;
   supply_number: number;
+  supplier_id: string | null;
   product_id: string;
   quantity_kg: number;
   purchase_rate: number;
+  amount_owed: number;
   received_on: string;
   notes: string | null;
   products: { name: string } | null;
+  suppliers: { name: string } | null;
 };
 
 export type CustomerPayment = {
@@ -69,10 +82,13 @@ export type CustomerPayment = {
 export type SupplierPayment = {
   id: string;
   payment_number: number;
+  supplier_id: string | null;
+  supply_id: string | null;
   payment_date: string;
   amount: number;
   method: PaymentMethod;
   notes: string | null;
+  suppliers: { name: string } | null;
 };
 
 export type Totals = {

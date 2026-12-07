@@ -1,3 +1,3 @@
 import type { NextConfig } from 'next';
-const nextConfig: NextConfig = { typedRoutes: true, outputFileTracingRoot: process.cwd() };
+const nextConfig: NextConfig = { experimental: { typedRoutes: true } };
 export default nextConfig;

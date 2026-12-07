@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { supabase } from '../lib/supabase';
 import type {
   Customer,
   CustomerPayment,
@@ -10,10 +10,11 @@ import type {
   PaymentMethod,
   Product,
   Role,
+  Supplier,
   SupplierPayment,
   Supply,
   Totals,
-} from '@/lib/business-types';
+} from '../lib/business-types';
 
 type Done = (message: string) => void | Promise<void>;
 type OrderForm = {
@@ -344,20 +345,25 @@ export function Orders({
 export function Inventory({
   role,
   products,
+  suppliers,
   supplies,
   done,
 }: {
   role: Role;
   products: Product[];
+  suppliers: Supplier[];
   supplies: Supply[];
   done: Done;
 }) {
   const [productForm, setProductForm] = useState({ id: '', name: '', purchase: '', selling: '' });
-  const [supplyForm, setSupplyForm] = useState({ id: '', product: '', quantity: '', rate: '', date: today(), notes: '' });
+  const [supplyForm, setSupplyForm] = useState({ id: '', supplier: '', product: '', quantity: '', amountOwed: '', date: today(), notes: '' });
+  const [supplierForm, setSupplierForm] = useState({ name: '', phone: '', email: '', notes: '' });
   const [productError, setProductError] = useState('');
   const [supplyError, setSupplyError] = useState('');
+  const [supplierError, setSupplierError] = useState('');
   const [savingProduct, setSavingProduct] = useState(false);
   const [savingSupply, setSavingSupply] = useState(false);
+  const [savingSupplier, setSavingSupplier] = useState(false);
 
   const saveProduct = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -385,23 +391,56 @@ export function Inventory({
     setSavingSupply(true);
     setSupplyError('');
     const args = {
+      p_supplier: supplyForm.supplier,
       p_product: supplyForm.product,
       p_quantity: Number(supplyForm.quantity),
-      p_rate: Number(supplyForm.rate),
+      p_amount_owed: Number(supplyForm.amountOwed),
       p_date: supplyForm.date,
       p_notes: supplyForm.notes || null,
     };
     const result = supplyForm.id
-      ? await supabase!.rpc('update_supply', { p_supply: supplyForm.id, ...args })
-      : await supabase!.rpc('record_supply', args);
+      ? await supabase!.rpc('update_supplier_delivery', { p_supply: supplyForm.id, ...args })
+      : await supabase!.rpc('record_supplier_delivery', args);
     setSavingSupply(false);
     if (result.error) {
       setSupplyError(result.error.message);
       return;
     }
-    setSupplyForm({ id: '', product: '', quantity: '', rate: '', date: today(), notes: '' });
+    setSupplyForm({ id: '', supplier: '', product: '', quantity: '', amountOwed: '', date: today(), notes: '' });
     await done(supplyForm.id ? 'Supply record updated.' : 'Supply recorded and stock updated.');
   };
+
+  const saveSupplier = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSavingSupplier(true);
+    setSupplierError('');
+    const { data: { user }, error: userError } = await supabase!.auth.getUser();
+    if (userError || !user) {
+      setSavingSupplier(false);
+      setSupplierError(userError?.message ?? 'Your session expired. Sign in again to add a supplier.');
+      return;
+    }
+    const { error } = await supabase!.from('suppliers').insert({
+      dealer_id: user.id,
+      name: supplierForm.name.trim(),
+      phone: supplierForm.phone.trim() || null,
+      email: supplierForm.email.trim() || null,
+      notes: supplierForm.notes.trim() || null,
+    });
+    setSavingSupplier(false);
+    if (error) {
+      setSupplierError(error.code === '23505'
+        ? 'A supplier with this name already exists.'
+        : error.message);
+      return;
+    }
+    setSupplierForm({ name: '', phone: '', email: '', notes: '' });
+    await done('Supplier added.');
+  };
+
+  const derivedRate = Number(supplyForm.quantity) > 0
+    ? Number(supplyForm.amountOwed) / Number(supplyForm.quantity)
+    : 0;
 
   return (
     <div className="space-y-6">
@@ -427,37 +466,71 @@ export function Inventory({
             </div>
           </form>
         )}
-        <form className="card" onSubmit={saveSupply}>
-          <h3 className="font-bold">{supplyForm.id ? `Edit ${numberId('SUP', Number(supplies.find((item) => item.id === supplyForm.id)?.supply_number ?? 0))}` : 'Record supply received'}</h3>
-          <p className="mt-1 text-sm text-slate-500">Edits are rejected if they would make stock lower than existing reservations or deliveries.</p>
-          <label className="label mt-4 block">Product
-            <select className="field" required value={supplyForm.product} onChange={(event) => setSupplyForm({ ...supplyForm, product: event.target.value })}>
-              <option value="">Select product</option>
-              {products.filter((product) => product.active || product.id === supplyForm.product).map((product) => (
-                <option key={product.id} value={product.id}>{product.name}</option>
-              ))}
-            </select>
-          </label>
-          <div className="mt-3 grid grid-cols-2 gap-3">
-            <label className="label">Quantity received (kg)
-              <input className="field" type="number" min="0.001" step="0.001" required value={supplyForm.quantity} onChange={(event) => setSupplyForm({ ...supplyForm, quantity: event.target.value })} />
+        {role === 'dealer' && (
+          <form className="card" onSubmit={saveSupply}>
+            <h3 className="font-bold">{supplyForm.id ? `Edit ${numberId('SUP', Number(supplies.find((item) => item.id === supplyForm.id)?.supply_number ?? 0))}` : 'Record supplier delivery'}</h3>
+            <p className="mt-1 text-sm text-slate-500">Enter what the supplier delivered and the amount owed. Received stock is added to inventory immediately.</p>
+            <label className="label mt-4 block">Supplier
+              <select className="field" required value={supplyForm.supplier} onChange={(event) => setSupplyForm({ ...supplyForm, supplier: event.target.value })}>
+                <option value="">Select supplier</option>
+                {suppliers.filter((supplier) => supplier.active || supplier.id === supplyForm.supplier).map((supplier) => (
+                  <option key={supplier.id} value={supplier.id}>{supplier.name}</option>
+                ))}
+              </select>
             </label>
-            <label className="label">Purchase rate per kg
-              <input className="field" type="number" min="0" step="0.01" required value={supplyForm.rate} onChange={(event) => setSupplyForm({ ...supplyForm, rate: event.target.value })} />
+            <label className="label mt-3 block">Item / product
+              <select className="field" required value={supplyForm.product} onChange={(event) => setSupplyForm({ ...supplyForm, product: event.target.value })}>
+                <option value="">Select item</option>
+                {products.filter((product) => product.active || product.id === supplyForm.product).map((product) => (
+                  <option key={product.id} value={product.id}>{product.name}</option>
+                ))}
+              </select>
+              <span className="mt-1 block normal-case tracking-normal">Add a new item in the product form before recording its delivery.</span>
             </label>
-          </div>
-          <label className="label mt-3 block">Received on
-            <input className="field" type="date" required value={supplyForm.date} onChange={(event) => setSupplyForm({ ...supplyForm, date: event.target.value })} />
-          </label>
-          <label className="label mt-3 block">Notes
-            <textarea className="field" value={supplyForm.notes} onChange={(event) => setSupplyForm({ ...supplyForm, notes: event.target.value })} />
-          </label>
-          {supplyError && <ErrorMessage>{supplyError}</ErrorMessage>}
-          <div className="mt-4 flex gap-2">
-            <button className="btn" disabled={savingSupply}>{savingSupply ? 'Saving…' : supplyForm.id ? 'Save supply' : 'Record supply'}</button>
-            {supplyForm.id && <button className="btn-secondary" type="button" onClick={() => setSupplyForm({ id: '', product: '', quantity: '', rate: '', date: today(), notes: '' })}>Cancel</button>}
-          </div>
-        </form>
+            <div className="mt-3 grid grid-cols-2 gap-3">
+              <label className="label">Quantity received (kg)
+                <input className="field" type="number" min="0.001" step="0.001" required value={supplyForm.quantity} onChange={(event) => setSupplyForm({ ...supplyForm, quantity: event.target.value })} />
+              </label>
+              <label className="label">Amount owed to supplier
+                <input className="field" type="number" min="0" step="0.01" required value={supplyForm.amountOwed} onChange={(event) => setSupplyForm({ ...supplyForm, amountOwed: event.target.value })} />
+              </label>
+            </div>
+            <p className="mt-3 rounded-lg bg-slate-50 p-3 text-sm font-semibold">Cost per kg: {money(derivedRate)} · Amount owed: {money(Number(supplyForm.amountOwed))}</p>
+            <label className="label mt-3 block">Received on
+              <input className="field" type="date" required value={supplyForm.date} onChange={(event) => setSupplyForm({ ...supplyForm, date: event.target.value })} />
+            </label>
+            <label className="label mt-3 block">Notes
+              <textarea className="field" value={supplyForm.notes} onChange={(event) => setSupplyForm({ ...supplyForm, notes: event.target.value })} />
+            </label>
+            {supplyError && <ErrorMessage>{supplyError}</ErrorMessage>}
+            <div className="mt-4 flex gap-2">
+              <button className="btn" disabled={savingSupply || suppliers.length === 0}>
+                {savingSupply ? 'Saving…' : supplyForm.id ? 'Save delivery' : 'Record delivery'}
+              </button>
+              {supplyForm.id && <button className="btn-secondary" type="button" onClick={() => setSupplyForm({ id: '', supplier: '', product: '', quantity: '', amountOwed: '', date: today(), notes: '' })}>Cancel</button>}
+            </div>
+            {suppliers.length === 0 && <p className="mt-3 text-sm text-amber-800">Add a supplier before recording a delivery.</p>}
+          </form>
+        )}
+        {role === 'dealer' && (
+          <form className="card" onSubmit={saveSupplier}>
+            <h3 className="font-bold">Add supplier</h3>
+            <label className="label mt-4 block">Supplier name
+              <input className="field" required value={supplierForm.name} onChange={(event) => setSupplierForm({ ...supplierForm, name: event.target.value })} />
+            </label>
+            <label className="label mt-3 block">Phone
+              <input className="field" value={supplierForm.phone} onChange={(event) => setSupplierForm({ ...supplierForm, phone: event.target.value })} />
+            </label>
+            <label className="label mt-3 block">Email
+              <input className="field" type="email" value={supplierForm.email} onChange={(event) => setSupplierForm({ ...supplierForm, email: event.target.value })} />
+            </label>
+            <label className="label mt-3 block">Notes
+              <textarea className="field" value={supplierForm.notes} onChange={(event) => setSupplierForm({ ...supplierForm, notes: event.target.value })} />
+            </label>
+            {supplierError && <ErrorMessage>{supplierError}</ErrorMessage>}
+            <button className="btn mt-4" disabled={savingSupplier}>{savingSupplier ? 'Saving…' : 'Add supplier'}</button>
+          </form>
+        )}
       </div>
 
       <div className="grid gap-6 xl:grid-cols-2">
@@ -496,14 +569,15 @@ export function Inventory({
               <div className="flex items-center justify-between gap-4 rounded-xl border p-4" key={supply.id}>
                 <div>
                   <p className="font-semibold">{numberId('SUP', supply.supply_number)} · {supply.products?.name ?? 'Unknown product'}</p>
-                  <p className="text-sm text-slate-500">{supply.received_on} · {supply.quantity_kg} kg at {money(supply.purchase_rate)}/kg</p>
+                  <p className="text-sm text-slate-500">{supply.received_on} · {supply.quantity_kg} kg · owed {money(supply.amount_owed)}</p>
                   {supply.notes && <p className="mt-1 text-xs text-slate-500">{supply.notes}</p>}
                 </div>
-                <button className="btn-secondary shrink-0" onClick={() => setSupplyForm({
+                <button className="btn-secondary shrink-0" disabled={role !== 'dealer'} onClick={() => setSupplyForm({
                   id: supply.id,
+                  supplier: supply.supplier_id ?? '',
                   product: supply.product_id,
                   quantity: String(supply.quantity_kg),
-                  rate: String(supply.purchase_rate),
+                  amountOwed: String(supply.amount_owed),
                   date: supply.received_on,
                   notes: supply.notes ?? '',
                 })}>Edit</button>
@@ -513,6 +587,21 @@ export function Inventory({
           </div>
         </div>
       </div>
+      {role === 'dealer' && (
+        <div className="card">
+          <h3 className="font-bold">Suppliers</h3>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {suppliers.map((supplier) => (
+              <div className="rounded-lg border p-4" key={supplier.id}>
+                <p className="font-semibold">{supplier.name}{!supplier.active && ' (inactive)'}</p>
+                {supplier.phone && <p className="mt-1 text-sm text-slate-500">{supplier.phone}</p>}
+                {supplier.email && <p className="text-sm text-slate-500">{supplier.email}</p>}
+              </div>
+            ))}
+            {suppliers.length === 0 && <p className="text-sm text-slate-500">No suppliers added yet.</p>}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -777,78 +866,135 @@ export function Payments({
 
 export function SupplierAccount({
   role,
+  suppliers,
   supplies,
   payments,
   done,
 }: {
   role: Role;
+  suppliers: Supplier[];
   supplies: Supply[];
   payments: SupplierPayment[];
   done: Done;
 }) {
-  const [form, setForm] = useState<LedgerForm>(emptyLedger);
+  const [form, setForm] = useState<LedgerForm & { supply: string }>({ ...emptyLedger, supply: '' });
   const [editing, setEditing] = useState<SupplierPayment | null>(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const supplyCosts = supplies.reduce((total, supply) => total + supply.quantity_kg * supply.purchase_rate, 0);
-  const paidTotal = payments.reduce((total, payment) => total + Number(payment.amount), 0);
+  const [supplierFilter, setSupplierFilter] = useState('');
+
+  if (role !== 'dealer') {
+    return (
+      <div className="card">
+        <h3 className="font-bold">Supplier ledger</h3>
+        <p className="mt-2 text-slate-600">Supplier deliveries and payments are managed from the Dealer account.</p>
+      </div>
+    );
+  }
+
+  const selectedSupplies = supplies.filter((supply) =>
+    !supplierFilter || supply.supplier_id === supplierFilter,
+  );
+  const selectedPayments = payments.filter((payment) =>
+    !supplierFilter || payment.supplier_id === supplierFilter,
+  );
+  const supplyCost = selectedSupplies
+    .filter((supply) => supply.supplier_id !== null)
+    .reduce((total, supply) => total + Number(supply.amount_owed), 0);
+  const paidTotal = selectedPayments
+    .filter((payment) => payment.supply_id !== null)
+    .reduce((total, payment) => total + Number(payment.amount), 0);
+  const legacyPayments = selectedPayments
+    .filter((payment) => payment.supply_id === null)
+    .reduce((total, payment) => total + Number(payment.amount), 0);
+  const getOutstanding = (supply: Supply, exceptPaymentId?: string) => {
+    const paid = payments
+      .filter((payment) => payment.supply_id === supply.id && payment.id !== exceptPaymentId)
+      .reduce((total, payment) => total + Number(payment.amount), 0);
+    return Math.max(0, Number(supply.amount_owed) - paid);
+  };
+  const payableSupplies = supplies.filter((supply) =>
+    supply.supplier_id !== null
+    && (supply.id === form.supply || getOutstanding(supply, editing?.id) > 0),
+  );
+  const selectedSupply = supplies.find((supply) => supply.id === form.supply);
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSaving(true);
     setError('');
-    let result;
-    if (editing) {
-      result = await supabase!.rpc('update_supplier_payment', {
-        p_payment: editing.id,
-        p_amount: Number(form.amount),
-        p_method: form.method,
-        p_date: form.date,
-        p_notes: form.notes || null,
-      });
-    } else {
-      const { data: { user } } = await supabase!.auth.getUser();
-      if (!user) {
-        setSaving(false);
-        setError('Your session expired. Sign in again to record a payment.');
-        return;
-      }
-      result = await supabase!.from('supplier_payments').insert({
-        amount: Number(form.amount),
-        method: form.method,
-        payment_date: form.date,
-        notes: form.notes || null,
-        created_by: user.id,
-      });
-    }
+    const result = editing
+      ? await supabase!.rpc('update_supplier_delivery_payment', {
+          p_payment: editing.id,
+          p_amount: Number(form.amount),
+          p_method: form.method,
+          p_date: form.date,
+          p_notes: form.notes || null,
+        })
+      : await supabase!.rpc('record_supplier_payment', {
+          p_supply: form.supply,
+          p_amount: Number(form.amount),
+          p_method: form.method,
+          p_date: form.date,
+          p_notes: form.notes || null,
+        });
     setSaving(false);
     if (result.error) {
       setError(result.error.message);
       return;
     }
     setEditing(null);
-    setForm(emptyLedger);
+    setForm({ ...emptyLedger, supply: '' });
     await done(editing ? 'Supplier payment updated.' : 'Supplier payment recorded.');
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className="space-y-6">
       <div className="card">
-        <h3 className="font-bold">Supplier account</h3>
-        <p className="mt-2 text-slate-600">Supply costs and supplier payments are tracked separately from customer receipts.</p>
-        <div className="mt-4 grid gap-3 sm:grid-cols-3">
-          <div className="rounded-lg bg-slate-50 p-4"><p className="label">Supply cost</p><p className="mt-1 text-lg font-bold">{money(supplyCosts)}</p></div>
-          <div className="rounded-lg bg-slate-50 p-4"><p className="label">Supplier payments</p><p className="mt-1 text-lg font-bold">{money(paidTotal)}</p></div>
-          <div className="rounded-lg bg-slate-50 p-4"><p className="label">Supplier balance</p><p className="mt-1 text-lg font-bold">{money(supplyCosts - paidTotal)}</p></div>
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h3 className="font-bold">Supplier account</h3>
+            <p className="mt-1 text-sm text-slate-500">Payments are linked to individual deliveries and kept separate from customer receipts.</p>
+          </div>
+          <label className="label w-full sm:max-w-xs">Supplier filter
+            <select className="field" value={supplierFilter} onChange={(event) => setSupplierFilter(event.target.value)}>
+              <option value="">All suppliers</option>
+              {suppliers.map((supplier) => <option value={supplier.id} key={supplier.id}>{supplier.name}</option>)}
+            </select>
+          </label>
         </div>
-        <p className="mt-4 rounded-lg bg-amber-50 p-4 text-sm text-amber-900">
-          Outstanding supplier balance = total supply cost − supplier payments. Supply cost is quantity received × purchase rate.
-        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-lg bg-slate-50 p-4"><p className="label">Supply amount</p><p className="mt-1 text-lg font-bold">{money(supplyCost)}</p></div>
+          <div className="rounded-lg bg-slate-50 p-4"><p className="label">Paid against deliveries</p><p className="mt-1 text-lg font-bold">{money(paidTotal)}</p></div>
+          <div className="rounded-lg bg-slate-50 p-4"><p className="label">Outstanding</p><p className="mt-1 text-lg font-bold">{money(supplyCost - paidTotal)}</p></div>
+        </div>
+        {legacyPayments > 0 && (
+          <p className="mt-3 text-xs text-amber-800">
+            {money(legacyPayments)} in older supplier payments is not linked to a supplier delivery, so it is excluded from delivery balances.
+          </p>
+        )}
       </div>
-      {role === 'dealer' && (
+
+      <div className="grid gap-6 lg:grid-cols-[370px_1fr]">
         <form className="card" onSubmit={submit}>
           <h3 className="font-bold">{editing ? `Edit ${numberId('SPAY', editing.payment_number)}` : 'Record supplier payment'}</h3>
-          <label className="label mt-4 block">Amount
+          <p className="mt-1 text-sm text-slate-500">Record full or partial payment against one delivery. Overpayment is prevented.</p>
+          <label className="label mt-4 block">Supplier delivery
+            <select className="field" required disabled={Boolean(editing)} value={form.supply} onChange={(event) => setForm({ ...form, supply: event.target.value })}>
+              <option value="">Select delivery</option>
+              {payableSupplies.map((supply) => (
+                <option key={supply.id} value={supply.id}>
+                  {supply.suppliers?.name ?? 'Supplier'} · {numberId('SUP', supply.supply_number)} · {supply.products?.name ?? 'Item'} · due {money(getOutstanding(supply, editing?.id))}
+                </option>
+              ))}
+            </select>
+          </label>
+          {selectedSupply && (
+            <p className="mt-2 text-sm text-slate-600">
+              Outstanding for delivery: {money(getOutstanding(selectedSupply, editing?.id))}
+            </p>
+          )}
+          <label className="label mt-3 block">Amount
             <input className="field" type="number" min="0.01" step="0.01" required value={form.amount} onChange={(event) => setForm({ ...form, amount: event.target.value })} />
           </label>
           <label className="label mt-3 block">Method
@@ -864,34 +1010,79 @@ export function SupplierAccount({
           </label>
           {error && <ErrorMessage>{error}</ErrorMessage>}
           <div className="mt-4 flex gap-2">
-            <button className="btn" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save payment' : 'Record payment'}</button>
-            {editing && <button className="btn-secondary" type="button" onClick={() => { setEditing(null); setForm(emptyLedger); }}>Cancel</button>}
+            <button className="btn" disabled={saving || (!editing && payableSupplies.length === 0)}>
+              {saving ? 'Saving…' : editing ? 'Save payment' : 'Record payment'}
+            </button>
+            {editing && <button className="btn-secondary" type="button" onClick={() => { setEditing(null); setForm({ ...emptyLedger, supply: '' }); }}>Cancel</button>}
           </div>
+          {!editing && payableSupplies.length === 0 && <p className="mt-3 text-sm text-slate-500">No delivery has an outstanding balance.</p>}
         </form>
-      )}
-      <div className="card lg:col-span-2">
+
+        <div className="card">
+          <h3 className="font-bold">Delivery balances</h3>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-sm">
+              <thead className="border-b text-xs uppercase text-slate-500"><tr>
+                <th className="pb-2">Delivery</th><th className="pb-2">Supplier</th><th className="pb-2">Item</th>
+                <th className="pb-2">Quantity</th><th className="pb-2">Total</th><th className="pb-2">Paid</th><th className="pb-2">Due</th>
+              </tr></thead>
+              <tbody>
+                {selectedSupplies.map((supply) => {
+                  const total = Number(supply.amount_owed);
+                  const paid = payments
+                    .filter((payment) => payment.supply_id === supply.id)
+                    .reduce((sum, payment) => sum + Number(payment.amount), 0);
+                  return (
+                    <tr className="border-b border-slate-100" key={supply.id}>
+                      <td className="py-3 font-semibold">{numberId('SUP', supply.supply_number)}</td>
+                      <td>{supply.suppliers?.name ?? 'Unassigned legacy'}</td>
+                      <td>{supply.products?.name ?? 'Item'}</td>
+                      <td>{supply.quantity_kg} kg</td>
+                      <td>{money(total)}</td>
+                      <td>{money(paid)}</td>
+                      <td>{supply.supplier_id ? money(Math.max(0, total - paid)) : '—'}</td>
+                    </tr>
+                  );
+                })}
+                {selectedSupplies.length === 0 && <tr><td className="py-5 text-slate-500" colSpan={7}>No deliveries for this supplier yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
         <h3 className="font-bold">Supplier payment history</h3>
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[600px] text-left text-sm">
+          <table className="w-full min-w-[720px] text-left text-sm">
             <thead className="border-b text-xs uppercase text-slate-500"><tr>
-              <th className="pb-2">Payment</th><th className="pb-2">Date</th><th className="pb-2">Method</th><th className="pb-2">Amount</th>
-              {role === 'dealer' && <th className="pb-2">Action</th>}
+              <th className="pb-2">Payment</th><th className="pb-2">Date</th><th className="pb-2">Supplier</th>
+              <th className="pb-2">Delivery</th><th className="pb-2">Method</th><th className="pb-2">Amount</th><th className="pb-2">Action</th>
             </tr></thead>
             <tbody>
-              {payments.map((payment) => (
-                <tr className="border-b border-slate-100" key={payment.id}>
-                  <td className="py-3 font-semibold">{numberId('SPAY', payment.payment_number)}</td>
-                  <td>{payment.payment_date}</td>
-                  <td className="capitalize">{payment.method.replace('_', ' ')}</td>
-                  <td>{money(payment.amount)}</td>
-                  {role === 'dealer' && <td><button className="btn-secondary px-3 py-1" onClick={() => {
-                    setEditing(payment);
-                    setForm({ amount: String(payment.amount), method: payment.method, date: payment.payment_date, notes: payment.notes ?? '' });
-                    setError('');
-                  }}>Edit</button></td>}
-                </tr>
-              ))}
-              {payments.length === 0 && <tr><td className="py-5 text-slate-500" colSpan={role === 'dealer' ? 5 : 4}>No supplier payments yet.</td></tr>}
+              {selectedPayments.map((payment) => {
+                const delivery = supplies.find((supply) => supply.id === payment.supply_id);
+                return (
+                  <tr className="border-b border-slate-100" key={payment.id}>
+                    <td className="py-3 font-semibold">{numberId('SPAY', payment.payment_number)}</td>
+                    <td>{payment.payment_date}</td>
+                    <td>{payment.suppliers?.name ?? 'Unassigned legacy'}</td>
+                    <td>{delivery ? numberId('SUP', delivery.supply_number) : 'Unlinked legacy'}</td>
+                    <td className="capitalize">{payment.method.replace('_', ' ')}</td>
+                    <td>{money(payment.amount)}</td>
+                    <td>
+                      {payment.supply_id && (
+                        <button className="btn-secondary px-3 py-1" onClick={() => {
+                          setEditing(payment);
+                          setForm({ supply: payment.supply_id ?? '', amount: String(payment.amount), method: payment.method, date: payment.payment_date, notes: payment.notes ?? '' });
+                          setError('');
+                        }}>Edit</button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {selectedPayments.length === 0 && <tr><td className="py-5 text-slate-500" colSpan={7}>No supplier payments yet.</td></tr>}
             </tbody>
           </table>
         </div>

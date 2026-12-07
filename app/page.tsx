@@ -23,17 +23,18 @@ import {
   Payments,
   Reports,
   SupplierAccount,
-} from '@/app/manager';
-import { hasSupabase, supabase } from '@/lib/supabase';
+} from './manager';
+import { hasSupabase, supabase } from '../lib/supabase';
 import type {
   Customer,
   CustomerPayment,
   Order,
   Product,
   Role,
+  Supplier,
   SupplierPayment,
   Supply,
-} from '@/lib/business-types';
+} from '../lib/business-types';
 
 const nav = [
   { key: 'dashboard', label: 'Dashboard', Icon: LayoutDashboard },
@@ -65,6 +66,7 @@ export default function Home() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [supplies, setSupplies] = useState<Supply[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [customerPayments, setCustomerPayments] = useState<CustomerPayment[]>([]);
   const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
   const [message, setMessage] = useState('');
@@ -110,9 +112,13 @@ export default function Home() {
     const customerQuery = nextRole === 'dealer'
       ? supabase.from('customers').select('*').order('name')
       : Promise.resolve({ data: [] as Customer[], error: null });
+    const supplierQuery = nextRole === 'dealer'
+      ? supabase.from('suppliers').select('*').order('name')
+      : Promise.resolve({ data: [] as Supplier[], error: null });
     const [
       productResult,
       customersResult,
+      supplierResult,
       orderResult,
       supplyResult,
       customerPaymentResult,
@@ -120,11 +126,12 @@ export default function Home() {
     ] = await Promise.all([
       supabase.from('product_inventory').select('*').order('name'),
       customerQuery,
+      supplierQuery,
       supabase.from('order_financials')
         .select('*,customers(name),products(name)')
         .order('created_at', { ascending: false }),
       supabase.from('supplies')
-        .select('*,products(name)')
+        .select('*,products(name),suppliers(name)')
         .order('received_on', { ascending: false })
         .order('supply_number', { ascending: false }),
       supabase.from('customer_payments')
@@ -132,7 +139,7 @@ export default function Home() {
         .order('payment_date', { ascending: false })
         .order('receipt_number', { ascending: false }),
       supabase.from('supplier_payments')
-        .select('*')
+        .select('*,suppliers(name)')
         .order('payment_date', { ascending: false })
         .order('payment_number', { ascending: false }),
     ]);
@@ -140,22 +147,43 @@ export default function Home() {
     const failed = [
       productResult.error,
       customersResult.error,
+      supplierResult.error,
       orderResult.error,
       supplyResult.error,
       customerPaymentResult.error,
       supplierPaymentResult.error,
     ].find((error) => error !== null);
     if (failed) {
-      const needsMigration = failed.message.includes('product_inventory') || failed.message.includes('supply_number');
-      setLoadError(needsMigration
-        ? 'The Supabase database needs migration 002_edit_records_and_numbering.sql. Run it once in the Supabase SQL Editor. If it has already run, execute NOTIFY pgrst, \'reload schema\'; then retry.'
-        : `Could not load business records: ${failed.message}`);
+      const missingSchemaCodes = ['42P01', '42703', 'PGRST200', 'PGRST204', 'PGRST205'];
+      const schemaIsMissing = missingSchemaCodes.includes(failed.code);
+      const needsCoreMigration = schemaIsMissing
+        && (failed.message.includes('product_inventory') || failed.message.includes('supply_number'));
+      const needsSupplierMigration = schemaIsMissing && (
+        failed.message.includes('suppliers')
+        || failed.message.includes('supplier_id')
+        || failed.message.includes('supply_id')
+      );
+      const missingPaymentSupplierRelation = failed.code === 'PGRST200'
+        && failed.message.includes('supplier_payments')
+        && failed.message.includes('suppliers');
+      const helpText = missingPaymentSupplierRelation
+        ? 'The supplier payment-to-supplier relationship is missing. Run 005_supplier_payment_supplier_fk.sql in the Supabase SQL Editor.'
+        : needsCoreMigration
+        ? 'The Supabase database needs the earlier inventory/numbering migration (002). Apply it before the supplier ledger migration.'
+        : needsSupplierMigration
+          ? 'The Supabase database needs migration 004_dealer_scoped_supplier_ledger.sql. Run it once in the Supabase SQL Editor.'
+          : 'Could not load business records.';
+      const schemaHelp = needsCoreMigration || needsSupplierMigration || missingPaymentSupplierRelation
+        ? " If the migration has already run, execute NOTIFY pgrst, 'reload schema'; then retry."
+        : '';
+      setLoadError(`${helpText}${schemaHelp} Database error (${failed.code}): ${failed.message}`);
       setLoading(false);
       return;
     }
 
     setProducts((productResult.data ?? []) as Product[]);
     setCustomers((customersResult.data ?? []) as Customer[]);
+    setSuppliers((supplierResult.data ?? []) as Supplier[]);
     setOrders((orderResult.data ?? []) as Order[]);
     setSupplies((supplyResult.data ?? []) as Supply[]);
     setCustomerPayments((customerPaymentResult.data ?? []) as CustomerPayment[]);
@@ -252,10 +280,10 @@ export default function Home() {
 
         {tab === 'dashboard' && <Dashboard totals={totals} orders={orders} />}
         {tab === 'orders' && <Orders role={role} products={products} customers={customers} orders={orders} done={done} />}
-        {tab === 'inventory' && <Inventory role={role} products={products} supplies={supplies} done={done} />}
+        {tab === 'inventory' && <Inventory role={role} products={products} suppliers={suppliers} supplies={supplies} done={done} />}
         {tab === 'customers' && <Customers customers={customers} done={done} />}
         {tab === 'payments' && <Payments orders={orders} payments={customerPayments} done={done} />}
-        {tab === 'supplier' && <SupplierAccount role={role} supplies={supplies} payments={supplierPayments} done={done} />}
+        {tab === 'supplier' && <SupplierAccount role={role} suppliers={suppliers} supplies={supplies} payments={supplierPayments} done={done} />}
         {tab === 'calculations' && <Calculations orders={orders} />}
         {tab === 'reports' && <Reports totals={totals} />}
         {tab === 'settings' && <ImportRecords done={done} />}
